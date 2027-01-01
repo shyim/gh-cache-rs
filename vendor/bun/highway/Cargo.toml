@@ -1,0 +1,19 @@
+[package]
+name = "bun_highway"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Upstream's stand-ins for the C++ kernels. The vendored code refers to it.
+test_support = []
+
+[dependencies]
+bun_pod.workspace = true
+
+[build-dependencies]
+cc = "1"
+
+[lints.clippy]
+all = "allow"

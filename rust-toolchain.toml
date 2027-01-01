@@ -1,0 +1,5 @@
+# The nightly that Bun pins: its zstd codec uses unstable features.
+[toolchain]
+channel = "nightly-2026-11-14"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

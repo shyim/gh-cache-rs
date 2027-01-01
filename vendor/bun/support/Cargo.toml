@@ -1,0 +1,13 @@
+# Stands in for the few things that the codec uses of `bun_core`, `bun_threading` and `bun_removable_features`.
+[package]
+name = "bun_support"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bun_pod.workspace = true
+
+[lints.clippy]
+all = "allow"

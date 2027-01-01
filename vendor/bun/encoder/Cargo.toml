@@ -1,0 +1,18 @@
+[package]
+name = "bun_zstd_encoder"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(mordant)", "cfg(bun_hardened)"] }
+
+[dependencies]
+bun_support = { path = "../support" }
+bun_highway.workspace = true
+bun_pod.workspace = true
+bun_zstd_decoder.workspace = true
+
+[lints.clippy]
+all = "allow"

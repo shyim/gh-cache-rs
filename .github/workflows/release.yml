@@ -1,0 +1,68 @@
+# Releases the version in Cargo.toml. The tag has the checksums of its binaries in dist/release.json.
+name: Release
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # For the attestations.
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: bin
+      - name: Prepare
+        id: prepare
+        run: |
+          set -euo pipefail
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "gh-cache").version')
+          if git ls-remote --exit-code --tags origin "v$version"; then
+            echo "::error::v$version is released already. Change the version in Cargo.toml."
+            exit 1
+          fi
+          mkdir assets
+          sums='{}'
+          for directory in bin/*/; do
+            target=$(basename "$directory")
+            file=$(ls "$directory"gh-cache*)
+            sum=$(sha256sum "$file" | cut -d' ' -f1)
+            sums=$(jq --arg target "$target" --arg sum "$sum" '.[$target] = $sum' <<< "$sums")
+            gzip -9nc "$file" > "assets/gh-cache-$target.gz"
+          done
+          jq -n --arg repository "$GITHUB_REPOSITORY" --arg version "$version" --argjson sha256 "$sums" \
+            '{$repository, $version, $sha256}' > dist/release.json
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # Proves that they were built here, and from which commit. `gh attestation verify` checks it.
+      - uses: actions/attest@v4
+        with:
+          subject-path: |
+            assets/*.gz
+            bin/*/gh-cache*
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          version: ${{ steps.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add dist/release.json
+          git commit -m "Release v$version"
+          git tag "v$version"
+          git push origin "v$version"
+          gh release create "v$version" assets/* --verify-tag --generate-notes
+          # Only now there is something to download for those who use the major version.
+          git tag -f "v${version%%.*}"
+          git push -f origin "v${version%%.*}"

@@ -1,0 +1,112 @@
+name: CI
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo fmt -p gh-cache --check
+      - run: cargo clippy -p gh-cache --all-targets --locked -- -D warnings
+      - run: cargo test -p gh-cache --locked
+
+  build:
+    uses: ./.github/workflows/build.yml
+
+  alpine:
+    needs: build
+    name: test on Alpine, ${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, arch: x86_64 }
+          - { os: ubuntu-24.04-arm, arch: aarch64 }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: actions/cache
+          ref: v6
+          path: official
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.arch }}-unknown-linux-musl
+          path: bin
+      - run: |
+          chmod +x bin/gh-cache
+          docker run --rm -v "$PWD:/src" -w /src -e GH_CACHE_BINARY=/src/bin/gh-cache -e ACTIONS_CACHE_DIR=/src/official node:24-alpine \
+            sh -c 'apk add -q tar zstd && node --test tests/launcher.test.mjs tests/e2e.test.mjs'
+
+  test:
+    needs: build
+    name: test on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: actions/cache
+          ref: v6
+          path: official
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.target }}
+          path: bin
+      - name: Use the binary of this commit
+        run: |
+          chmod +x bin/*
+          file=$(ls bin/*)
+          if [ "$RUNNER_OS" = Windows ]; then root=$(cygpath -w "$PWD"); else root=$PWD; fi
+          echo "GH_CACHE_BINARY=$root/$file" >> "$GITHUB_ENV"
+          echo "ACTIONS_CACHE_DIR=$root/official" >> "$GITHUB_ENV"
+      - run: node --test tests/launcher.test.mjs tests/e2e.test.mjs
+
+      # The same with the real service, and with caches of actions/cache in both directions.
+      - run: |
+          mkdir -p data/sub
+          head -c 20000000 /dev/urandom > data/random
+          seq 1 200000 > data/sub/numbers
+          cp -R data expected
+      - uses: ./save
+        with:
+          path: data
+          key: ours-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - run: rm -r data
+      - uses: actions/cache/restore@v6
+        with:
+          path: data
+          key: ours-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          fail-on-cache-miss: true
+      - run: diff -r data expected
+      - uses: actions/cache/save@v6
+        with:
+          path: data
+          key: theirs-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - run: rm -r data
+      - uses: ./restore
+        with:
+          path: data
+          key: theirs-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          fail-on-cache-miss: true
+      - run: diff -r data expected

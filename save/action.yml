@@ -1,0 +1,23 @@
+name: 'gh-cache-rs save'
+description: 'A fast, native drop-in replacement for actions/cache/save'
+author: 'shyim'
+inputs:
+  path:
+    description: 'A list of files, directories, and wildcard patterns to cache and restore'
+    required: true
+  key:
+    description: 'An explicit key for restoring and saving the cache'
+    required: true
+  upload-chunk-size:
+    description: 'Accepted for compatibility with actions/cache, which ignores it too. Has no effect.'
+    required: false
+  enableCrossOsArchive:
+    description: 'Lets Windows runners save and restore caches that other platforms can restore and save'
+    required: false
+    default: 'false'
+runs:
+  using: 'node24'
+  main: '../dist/save-only.js'
+branding:
+  icon: 'archive'
+  color: 'orange'

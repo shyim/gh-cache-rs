@@ -1,0 +1,46 @@
+[workspace]
+members = [".", "vendor/bun/decoder", "vendor/bun/encoder", "vendor/bun/highway", "vendor/bun/pod", "vendor/bun/support"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+bun_highway = { path = "vendor/bun/highway" }
+bun_pod = { path = "vendor/bun/pod" }
+bun_zstd_decoder = { path = "vendor/bun/decoder" }
+bun_zstd_encoder = { path = "vendor/bun/encoder" }
+
+[package]
+name = "gh-cache"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bun_zstd_decoder.workspace = true
+bun_zstd_encoder.workspace = true
+anyhow = "1"
+base64 = "0.22"
+crossbeam-channel = "0.5"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde_json = "1"
+sha2 = "0.10"
+tar = { version = "0.4", default-features = false }
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+webpki-root-certs = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

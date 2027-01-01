@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 348" width="860" height="348" role="img" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13">
+<title>Seconds for actions/cache and gh-cache-rs. npm packages on x64: save 4.59 and 1.84, restore 4.17 and 2.69. npm packages on arm64: save 4.68 and 2.13, restore 3.64 and 2.28. Rust project on x64: save 5.23 and 2.81, restore 6.33 and 2.01. Rust project on arm64: save 4.02 and 2.41, restore 4.24 and 1.77.</title>
+<rect width="860" height="348" rx="10" fill="#ffffff"/>
+<text x="24" y="36" fill="#191919" font-size="17" font-weight="600">Seconds on a GitHub runner, less is better</text>
+<rect x="24" y="53" width="12" height="12" rx="3" fill="#257de0"/>
+<text x="42" y="64" fill="#666666" >gh-cache-rs</text>
+<rect x="134" y="53" width="12" height="12" rx="3" fill="#c2c2c2"/>
+<text x="152" y="64" fill="#666666" >actions/cache</text>
+<text x="204" y="90" fill="#191919" font-weight="600">Save</text>
+<path d="M204 100V332" stroke="#c2c2c2"/>
+<path d="M204 110h66.3a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-66.3z" fill="#257de0"/>
+<text x="282.3" y="122" fill="#191919" font-weight="600">1.8</text>
+<path d="M204 126h171.5a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-171.5z" fill="#c2c2c2"/>
+<text x="387.5" y="138" fill="#666666" >4.6</text>
+<path d="M204 168h77.4a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-77.4z" fill="#257de0"/>
+<text x="293.4" y="180" fill="#191919" font-weight="600">2.1</text>
+<path d="M204 184h174.9a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-174.9z" fill="#c2c2c2"/>
+<text x="390.9" y="196" fill="#666666" >4.7</text>
+<path d="M204 226h103.4a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-103.4z" fill="#257de0"/>
+<text x="319.4" y="238" fill="#191919" font-weight="600">2.8</text>
+<path d="M204 242h195.9a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-195.9z" fill="#c2c2c2"/>
+<text x="411.9" y="254" fill="#666666" >5.2</text>
+<path d="M204 284h88.1a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-88.1z" fill="#257de0"/>
+<text x="304.1" y="296" fill="#191919" font-weight="600">2.4</text>
+<path d="M204 300h149.7a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-149.7z" fill="#c2c2c2"/>
+<text x="365.7" y="312" fill="#666666" >4.0</text>
+<text x="548" y="90" fill="#191919" font-weight="600">Restore</text>
+<path d="M548 100V332" stroke="#c2c2c2"/>
+<path d="M548 110h98.8a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-98.8z" fill="#257de0"/>
+<text x="658.8" y="122" fill="#191919" font-weight="600">2.7</text>
+<path d="M548 126h155.4a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-155.4z" fill="#c2c2c2"/>
+<text x="715.4" y="138" fill="#666666" >4.2</text>
+<path d="M548 168h83.2a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-83.2z" fill="#257de0"/>
+<text x="643.2" y="180" fill="#191919" font-weight="600">2.3</text>
+<path d="M548 184h135.2a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-135.2z" fill="#c2c2c2"/>
+<text x="695.2" y="196" fill="#666666" >3.6</text>
+<path d="M548 226h72.8a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-72.8z" fill="#257de0"/>
+<text x="632.8" y="238" fill="#191919" font-weight="600">2.0</text>
+<path d="M548 242h238.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-238.0z" fill="#c2c2c2"/>
+<text x="798.0" y="254" fill="#666666" >6.3</text>
+<path d="M548 284h63.7a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-63.7z" fill="#257de0"/>
+<text x="623.7" y="296" fill="#191919" font-weight="600">1.8</text>
+<path d="M548 300h158.1a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-158.1z" fill="#c2c2c2"/>
+<text x="718.1" y="312" fill="#666666" >4.2</text>
+<text x="24" y="122" fill="#191919" font-weight="600">npm packages, x64</text>
+<text x="24" y="139" fill="#666666" font-size="12">79,000 files, 555 MB</text>
+<text x="24" y="180" fill="#191919" font-weight="600">npm packages, arm64</text>
+<text x="24" y="197" fill="#666666" font-size="12">79,000 files, 555 MB</text>
+<text x="24" y="238" fill="#191919" font-weight="600">Rust project, x64</text>
+<text x="24" y="255" fill="#666666" font-size="12">2,200 files, 1.2 GB</text>
+<text x="24" y="296" fill="#191919" font-weight="600">Rust project, arm64</text>
+<text x="24" y="313" fill="#666666" font-size="12">2,200 files, 1 GB</text>
+</svg>
