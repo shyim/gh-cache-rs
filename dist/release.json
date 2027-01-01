@@ -1,5 +1,14 @@
 {
   "repository": "shyim/gh-cache-rs",
   "version": "0.1.0",
-  "sha256": {}
+  "sha256": {
+    "aarch64-apple-darwin": "c23aa67d3c6be2c41d1cfa7ee2bc14bd56676ad0eacac530c2ab1d391296af6e",
+    "aarch64-pc-windows-msvc": "dc4bf111b766de875a0025f55a6b3e6c174b9a686cd18fae1d6e21255d392ef4",
+    "aarch64-unknown-linux-gnu": "e4dd7596aed1455cfdf5a746391d52bacd40825143078e51401a47db54516a21",
+    "aarch64-unknown-linux-musl": "682feb3916e18b9ad5641f7886520951b2de372efe1f075081d638d1793c3209",
+    "x86_64-apple-darwin": "44172c15d57e8088b08c55f8770d963749214b261f0b9261b27940f14f0d2f03",
+    "x86_64-pc-windows-msvc": "fbc3ed87cd6d9f215a6928dd5a9b2e469b02d0e00cf2e46564c84985d09b28ce",
+    "x86_64-unknown-linux-gnu": "baac196eab9900ba430aedc435321db383aba69e07abed34a4d0dd00bb8d05a5",
+    "x86_64-unknown-linux-musl": "63d91927cc40bca70188fa4ce1c532540e1268d450e0ab6c9a06ff480dd9f8b4"
+  }
 }
