@@ -34,8 +34,8 @@ for (const [name, { surface, ink, muted, ours, theirs, axis }] of Object.entries
     for (const [index, row] of rows.entries()) {
       const y = TOP + index * ROW + 6;
       const [before, now] = row[mode];
-      parts.push(bar(x, y, now * scale, ours), text((x + now * scale + 8).toFixed(1), y + 12, now.toFixed(1), ink, 'font-weight="600"'));
-      parts.push(bar(x, y + BAR + 2, before * scale, theirs), text((x + before * scale + 8).toFixed(1), y + BAR + 14, before.toFixed(1), muted));
+      parts.push(bar(x, y, now * scale, ours), text((x + now * scale + 8).toFixed(1), y + 12, now.toFixed(2), ink, 'font-weight="600"'));
+      parts.push(bar(x, y + BAR + 2, before * scale, theirs), text((x + before * scale + 8).toFixed(1), y + BAR + 14, before.toFixed(2), muted));
     }
   }
   for (const [index, { what, note, runner }] of rows.entries()) {

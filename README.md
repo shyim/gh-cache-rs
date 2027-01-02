@@ -3,7 +3,7 @@
 # ⚡ gh-cache-rs
 
 **A drop-in replacement for [`actions/cache`](https://github.com/actions/cache), written in Rust.**<br>
-Same inputs. Same outputs. Same caches. <b>1.5 to 3 times as fast.</b>
+Same inputs. Same outputs. Same caches. <b>2 to 4 times as fast.</b>
 
 [![CI](https://github.com/shyim/gh-cache-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/shyim/gh-cache-rs/actions/workflows/ci.yml)
 ![Linux, macOS, Windows](https://img.shields.io/badge/runs%20on-Linux%20%7C%20macOS%20%7C%20Windows-257de0)
@@ -65,27 +65,29 @@ Outputs: `url`, `port`, `cache-hit`, `cache-primary-key`, `cache-matched-key`.
 ## ✨ Features
 
 - **No archive on the disk.** Downloading, decompressing and writing files happen at the same time.
-- **One binary.** No `tar` or `zstd` has to be installed. It is about 1.5 MB.
+- **One binary.** No `tar` or `zstd` has to be installed. It is a download of about 2 MB.
 - **Linux, macOS and Windows**, on x64 and arm64, and in Alpine containers.
 - **Times to the nanosecond**, so that Cargo and make do not build again what has not changed.
 - **Trouble with the cache is only a warning.** Without it, a job is slower but not wrong. Set `fail-on-cache-miss` if yours needs it.
 
 ## 📊 Benchmark
 
-Measured with the real cache service, on the runners with 2 cores that private repositories get. Both actions took turns in the same job. These are medians of 5 saves and 7 restores:
+Measured with v0.2.0 and the real cache service, on the runners with 4 cores that public repositories get ([see the run](https://github.com/shyim/gh-cache-rs/actions/runs/53250847157)). Both actions took turns in the same job. These are medians of 5 saves and 7 restores:
 
 | | Runner | | `actions/cache` | `gh-cache-rs` | |
 |---|---|---|--:|--:|--:|
-| **npm packages**<br>79,000 files, 555 MB | x64 | save | 4.59 s | **1.84 s** | 2.5× |
-|  |  | restore | 4.17 s | **2.69 s** | 1.6× |
-| **npm packages**<br>79,000 files, 555 MB | arm64 | save | 4.68 s | **2.13 s** | 2.2× |
-|  |  | restore | 3.64 s | **2.28 s** | 1.6× |
-| **Rust project**<br>2,200 files, 1.2 GB | x64 | save | 5.23 s | **2.81 s** | 1.9× |
-|  |  | restore | 6.33 s | **2.01 s** | 3.1× |
-| **Rust project**<br>2,200 files, 1 GB | arm64 | save | 4.02 s | **2.41 s** | 1.7× |
-|  |  | restore | 4.24 s | **1.77 s** | 2.4× |
+| **npm packages**<br>79,000 files, 555 MB | x64 | save | 4.79 s | **1.03 s** | 4.7× |
+|  |  | restore | 4.21 s | **1.85 s** | 2.3× |
+| **npm packages**<br>79,000 files, 555 MB | arm64 | save | 3.46 s | **0.95 s** | 3.6× |
+|  |  | restore | 2.87 s | **1.48 s** | 1.9× |
+| **Rust project**<br>2,200 files, 1.2 GB | x64 | save | 4.57 s | **1.50 s** | 3.0× |
+|  |  | restore | 3.70 s | **0.98 s** | 3.8× |
+| **Rust project**<br>2,200 files, 1 GB | arm64 | save | 3.15 s | **1.22 s** | 2.6× |
+|  |  | restore | 3.00 s | **1.09 s** | 2.8× |
 
 The download of the binary is not included. It happens once per job.
+
+Part of the faster save is zstd level 2, where `actions/cache` uses level 3. It makes these archives 5 to 7% larger.
 
 ## 🔧 How it works
 
@@ -97,7 +99,7 @@ flowchart LR
   end
   subgraph Save
     direction LR
-    E[read files<br>on all cores] --> F[tar + zstd] -- 8 connections --> G[(Azure)]
+    E[read files<br>on all cores] --> F[tar + zstd] -- 16 connections --> G[(Azure)]
   end
 ```
 
