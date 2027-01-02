@@ -214,6 +214,9 @@ impl Store {
     }
 
     pub fn put(&self, key: String, data: &[u8]) -> Result<EntryMeta> {
+        if let Some(meta) = self.keep_same(&key, data)? {
+            return Ok(meta);
+        }
         let len = data.len() as u64;
         let offset = {
             let mut writer = self.writer.lock().unwrap_or_else(|it| it.into_inner());
@@ -237,6 +240,21 @@ impl Store {
             len,
             last_used,
         })
+    }
+
+    /// An object that is there already is no change. Each time sccache starts, it writes
+    /// the same `.sccache_check`, and the archive must not be saved again only for that.
+    fn keep_same(&self, key: &str, data: &[u8]) -> Result<Option<EntryMeta>> {
+        let existing = {
+            let index = self.index.read().unwrap_or_else(|it| it.into_inner());
+            index.get(key).map(Entry::meta)
+        };
+        let Some(meta) = existing.filter(|it| it.len == data.len() as u64) else {
+            return Ok(None);
+        };
+        let mut stored = vec![0u8; data.len()];
+        self.read_slice(meta.offset, &mut stored)?;
+        Ok(if stored == data { self.head(key) } else { None })
     }
 
     pub fn get(&self, key: &str, range: Option<ByteRange>) -> Result<GetResult> {
@@ -567,6 +585,26 @@ mod tests {
         assert!(reopened.delete("a/b/obj1"));
         assert!(!reopened.delete("a/b/obj1"));
         assert_eq!(reopened.stats().objects, 1);
+    }
+
+    #[test]
+    fn writing_the_same_again_is_no_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let first = store.put("check".into(), b"Hello").unwrap();
+        store.dirty.store(false, Ordering::Release);
+
+        let again = store.put("check".into(), b"Hello").unwrap();
+        assert_eq!(again.offset, first.offset);
+        assert!(!store.is_dirty());
+        assert_eq!(store.stats().puts, 1);
+
+        store.put("check".into(), b"World").unwrap();
+        assert!(store.is_dirty());
+        match store.get("check", None).unwrap() {
+            GetResult::Hit { data, .. } => assert_eq!(data, b"World"),
+            _ => panic!("expected hit"),
+        }
     }
 
     #[test]

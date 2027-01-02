@@ -462,7 +462,10 @@ test('sccache WebDAV server bundles many small objects into one cache archive', 
   }
   assert.equal((await davRequest(start2.outputs.url, 'GET', '/tmp/delete-me')).status, 404);
 
-  // Stop with no writes skips saving a duplicate cache.
+  // sccache writes the same small file each time it starts. That is nothing new.
+  assert.equal((await davRequest(start2.outputs.url, 'PUT', '/0/0/obj-0', { body: expected.get('/0/0/obj-0') })).status, 201);
+
+  // Stop with no new writes skips saving a duplicate cache.
   const stop2 = await run('sccache-stop.js', {}, { state: start2.state });
   assert.equal(stop2.code, 0, stop2.log);
   assert.match(stop2.log, /No new cache entries were written, skipping save/);

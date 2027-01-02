@@ -110,3 +110,82 @@ jobs:
           key: theirs-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
           fail-on-cache-miss: true
       - run: diff -r data expected
+
+  # The real sccache with the real service. This one fills the cache, and its post step saves it.
+  sccache:
+    needs: build
+    name: sccache on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    defaults: &bash
+      run:
+        shell: bash
+    strategy: &sccache-strategy
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, sccache: x86_64-unknown-linux-musl, sha256: 14a7dbbc66390341a5107c442d01e2c79b384d9730eaa5e480c7fbb75133fecb }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, sccache: aarch64-unknown-linux-musl, sha256: 1fbb6f1e11cd2ffff123b448c45d4b436f79f308a7134a9f1bfb3f1138109007 }
+          - { os: macos-latest, target: aarch64-apple-darwin, sccache: aarch64-apple-darwin, sha256: 7fb58b9f629842d2922912ba81ef27b06c41f32e2b5b44db389b4a98da55753b }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, sccache: x86_64-pc-windows-msvc, sha256: 46af930d69ee37e5a2153813d726b77597517c77a01d0744c56e2d19a4e7bc9d }
+    steps: &sccache-steps
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.target }}
+          path: bin
+      - name: Use the binary of this commit, and get sccache
+        env:
+          name: sccache-v0.23.0-${{ matrix.sccache }}
+        run: |
+          chmod +x bin/*
+          file=$(ls bin/*)
+          if [ "$RUNNER_OS" = Windows ]; then root=$(cygpath -w "$PWD"); else root=$PWD; fi
+          echo "GH_CACHE_BINARY=$root/$file" >> "$GITHUB_ENV"
+          curl -sSfL --retry 3 -o sccache.tar.gz "https://github.com/mozilla/sccache/releases/download/v0.23.0/$name.tar.gz"
+          # Windows has only the first one, and older versions of macOS only the second one.
+          actual=$( (sha256sum sccache.tar.gz || shasum -a 256 sccache.tar.gz) 2> /dev/null | cut -d' ' -f1)
+          test "$actual" = "${{ matrix.sha256 }}"
+          tar xzf sccache.tar.gz
+          echo "$root/$name" >> "$GITHUB_PATH"
+      - uses: ./sccache
+        with:
+          # Without the attempt, so that running only some jobs again works.
+          key-prefix: sccache-${{ github.run_id }}
+      # Only Rust, as its compiler is the same in both jobs. That of C comes with the image of the runner.
+      - run: cargo build --locked -p serde_json -p sha2 -p crossbeam-channel
+        env:
+          RUSTC_WRAPPER: sccache
+      - name: Check what sccache did
+        run: |
+          sccache --show-stats
+          sccache --show-stats --stats-format json > stats.json
+          sccache --stop-server > /dev/null
+          jq -e '.stats | .cache_write_errors == 0 and .cache_read_errors == 0 and .cache_timeouts == 0
+            and ([.cache_hits.counts[], .cache_misses.counts[]] | add) > 0' stats.json
+          if [ "$GITHUB_JOB" = sccache-again ]; then
+            jq -e '.stats | .cache_misses.counts == {} and .cache_hits.counts.Rust > 0' stats.json
+          fi
+
+  # On new runners, all of it has to come from the cache.
+  sccache-again:
+    needs: sccache
+    name: sccache again on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    defaults: *bash
+    strategy: *sccache-strategy
+    steps: *sccache-steps
+
+  sccache-saved:
+    needs: sccache-again
+    name: sccache saved only once
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh cache list --key "sccache-$GITHUB_RUN_ID-" --limit 100 --json key --jq '.[].key' | tee keys
+          # One for each runner, as the second time there was nothing new.
+          test "$(wc -l < keys)" -eq 4
