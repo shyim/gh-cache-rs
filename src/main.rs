@@ -224,18 +224,29 @@ fn save(is_standalone: bool) -> Result<()> {
             "Path Validation Error: Path(s) specified in the action for caching do(es) not exist, hence no cache is being saved."
         );
     }
-    // All that can be known to go wrong does so before the key is taken.
-    let mut contents = Contents::default();
     for root in &roots {
         debug(|| format!("Matched: {}", root.display()));
-        contents.add(root, &base)?;
     }
-
     let (service, version) = (
         Service::from_env()?,
         version(&paths, actions::input_bool("enableCrossOsArchive")),
     );
-    let url = match service.reserve(&key, &version)? {
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let (contents, reservation) = std::thread::scope(|scope| {
+        let reserve = scope.spawn(|| {
+            let result = service.reserve(&key, &version);
+            if !matches!(result, Ok(Reservation::Granted(_))) {
+                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            result
+        });
+        let contents = Contents::collect(&roots, &base, &cancel);
+        let reservation = reserve
+            .join()
+            .unwrap_or_else(|_| Err(anyhow!("CreateCacheEntry: panicked")));
+        (contents, reservation)
+    });
+    let url = match reservation? {
         Reservation::Granted(url) => url,
         Reservation::Refused(reason) if reason.starts_with(WRITE_DENIED) => {
             bail!("Unable to reserve cache with key {key}. More details: {reason}");
@@ -252,13 +263,14 @@ fn save(is_standalone: bool) -> Result<()> {
             return Ok(());
         }
     };
+    let contents = contents?;
     let target = Target::new(url);
     let len = std::thread::scope(|scope| -> Result<u64> {
         let upload = std::cell::RefCell::new(Upload::new(scope, &target));
         let len = contents.pack(
             BLOCK_LEN,
             || upload.borrow().buffer(),
-            |block| upload.borrow_mut().push(block),
+            |block, is_last| upload.borrow_mut().push(block, is_last),
         )?;
         upload.into_inner().finish()?;
         Ok(len)

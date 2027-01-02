@@ -28,6 +28,7 @@ const GLIBC_MINOR_MIN = 28;
 /** In a container, Node.js is one that runs there, so its C library is that of the container. */
 function hasGlibc() {
   process.report.excludeNetwork = true;
+  process.report.excludeEnv = true;
   const [major, minor] = (process.report.getReport().header.glibcVersionRuntime ?? '0.0').split('.').map(Number);
   return major > 2 || (major === 2 && minor >= GLIBC_MINOR_MIN);
 }

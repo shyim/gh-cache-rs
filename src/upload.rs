@@ -11,8 +11,8 @@ use crossbeam_channel::{Receiver, Sender, bounded};
 
 use crate::http;
 
-pub const BLOCK_LEN: usize = 16 << 20;
-pub const CONNECTIONS: usize = 8;
+pub const BLOCK_LEN: usize = 4 << 20;
+pub const CONNECTIONS: usize = 16;
 const API_VERSION: &str = "2021-08-06";
 
 pub struct Target {
@@ -87,7 +87,7 @@ fn block_id(index: usize) -> String {
 pub struct Upload<'scope, 'env> {
     scope: &'scope Scope<'scope, 'env>,
     target: &'env Target,
-    /// Until there is a second one, this may be all.
+    /// Only kept when the entire archive fits in one block.
     first: Option<Vec<u8>>,
     count: usize,
     blocks: Sender<(usize, Vec<u8>)>,
@@ -98,8 +98,7 @@ pub struct Upload<'scope, 'env> {
 
 impl<'scope, 'env> Upload<'scope, 'env> {
     pub fn new(scope: &'scope Scope<'scope, 'env>, target: &'env Target) -> Self {
-        // No queue: a block that waits is memory that nobody works on.
-        let (blocks, receiver) = bounded(1);
+        let (blocks, receiver) = bounded(4);
         Self {
             scope,
             target,
@@ -107,7 +106,7 @@ impl<'scope, 'env> Upload<'scope, 'env> {
             count: 0,
             blocks,
             receiver,
-            spare: bounded(CONNECTIONS + 2),
+            spare: bounded(CONNECTIONS + 4),
             threads: Vec::new(),
         }
     }
@@ -118,11 +117,11 @@ impl<'scope, 'env> Upload<'scope, 'env> {
         spare.unwrap_or_else(|_| Vec::with_capacity(BLOCK_LEN))
     }
 
-    pub fn push(&mut self, block: Vec<u8>) -> Result<()> {
+    pub fn push(&mut self, block: Vec<u8>, is_last: bool) -> Result<()> {
         self.target.take_error()?;
         let index = self.count;
         self.count += 1;
-        if index == 0 {
+        if index == 0 && is_last {
             self.first = Some(block);
             return Ok(());
         }
