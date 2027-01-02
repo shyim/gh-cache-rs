@@ -142,7 +142,9 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then root=$(cygpath -w "$PWD"); else root=$PWD; fi
           echo "GH_CACHE_BINARY=$root/$file" >> "$GITHUB_ENV"
           curl -sSfL --retry 3 -o sccache.tar.gz "https://github.com/mozilla/sccache/releases/download/v0.23.0/$name.tar.gz"
-          echo "${{ matrix.sha256 }}  sccache.tar.gz" | shasum -a 256 -c
+          # Windows has only the first one, and older versions of macOS only the second one.
+          actual=$( (sha256sum sccache.tar.gz || shasum -a 256 sccache.tar.gz) 2> /dev/null | cut -d' ' -f1)
+          test "$actual" = "${{ matrix.sha256 }}"
           tar xzf sccache.tar.gz
           echo "$root/$name" >> "$GITHUB_PATH"
       - uses: ./sccache
