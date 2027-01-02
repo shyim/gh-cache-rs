@@ -1,6 +1,6 @@
 //! Tar archives, compressed with zstd, that are written and read as a stream.
 
-mod frame;
+pub mod frame;
 pub mod pack;
 pub mod unpack;
 

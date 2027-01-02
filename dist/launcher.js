@@ -142,7 +142,7 @@ exports.main = async mode => {
   } catch (error) {
     // Without a cache, a job is slower but not wrong.
     const mustRestore =
-      mode.startsWith('restore') &&
+      (mode.startsWith('restore') || mode === 'sccache-start') &&
       (process.env['INPUT_FAIL-ON-CACHE-MISS'] || '').trim().toLowerCase() === 'true';
     console.log(`::${mustRestore ? 'error' : 'warning'}::gh-cache-rs: ${error.message}`);
     if (mustRestore) process.exitCode = 1;

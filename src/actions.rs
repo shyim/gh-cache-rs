@@ -76,6 +76,10 @@ pub fn set_output(name: &str, value: &str) -> Result<()> {
     file_command("GITHUB_OUTPUT", name, value)
 }
 
+pub fn export_env(name: &str, value: &str) -> Result<()> {
+    file_command("GITHUB_ENV", name, value)
+}
+
 pub fn save_state(name: &str, value: &str) -> Result<()> {
     file_command("GITHUB_STATE", name, value)
 }

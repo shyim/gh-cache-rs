@@ -64,6 +64,7 @@ test('launcher', { skip: process.platform === 'win32' && 'needs a shell script a
     assert.match(log, /::warning::.*checksum is/);
     assert.doesNotMatch(log, /ran with/);
     assert.equal(run('restore', { body: 'x', 'INPUT_FAIL-ON-CACHE-MISS': 'true' }).code, 1);
+    assert.equal(run('sccache-start', { body: 'x', 'INPUT_FAIL-ON-CACHE-MISS': 'true' }).code, 1);
   });
   await t.test('tries again, follows redirects and runs it', () => {
     const { code, log } = run('restore-only', { failures: 1 });

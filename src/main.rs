@@ -6,6 +6,7 @@ mod download;
 mod glob;
 mod http;
 mod ordered;
+mod sccache;
 mod service;
 mod upload;
 
@@ -283,8 +284,9 @@ fn save(is_standalone: bool) -> Result<()> {
 }
 
 fn main() -> ExitCode {
-    let mode = env::args().nth(1).unwrap_or_default();
-    let result = match &mode[..] {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let mode = args.first().map(String::as_str).unwrap_or_default();
+    let result = match mode {
         "restore" => restore(false),
         "restore-only" => restore(true),
         "save" | "save-only" => {
@@ -294,12 +296,21 @@ fn main() -> ExitCode {
             }
             Ok(())
         }
+        "sccache-start" => sccache::start(),
+        "sccache-serve" => sccache::serve_cli(&args[1..]),
+        "sccache-stop" => {
+            // Stopping and saving never fails a job.
+            if let Err(error) = sccache::stop() {
+                warning(&format!("Failed to save: {error:#}"));
+            }
+            Ok(())
+        }
         "--version" => {
             println!("{}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         _ => Err(anyhow!(
-            "usage: gh-cache restore|restore-only|save|save-only"
+            "usage: gh-cache restore|restore-only|save|save-only|sccache-start|sccache-stop"
         )),
     };
     match result {

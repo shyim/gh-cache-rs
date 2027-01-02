@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -30,7 +31,7 @@ async function setUp(t) {
   fs.mkdirSync(path.join(directory, 'temp'));
 
   async function run(script, inputs, { env = {}, by = root, state = {} } = {}) {
-    const files = Object.fromEntries(['OUTPUT', 'STATE'].map(it => [it, path.join(directory, it)]));
+    const files = Object.fromEntries(['OUTPUT', 'STATE', 'ENV'].map(it => [it, path.join(directory, it)]));
     for (const file of Object.values(files)) fs.writeFileSync(file, '');
     const child = spawn(process.execPath, [path.join(by, 'dist', script)], {
       cwd: workspace,
@@ -45,6 +46,7 @@ async function setUp(t) {
         GITHUB_SERVER_URL: 'https://github.com',
         GITHUB_OUTPUT: files.OUTPUT,
         GITHUB_STATE: files.STATE,
+        GITHUB_ENV: files.ENV,
         RUNNER_TEMP: path.join(directory, 'temp'),
         ACTIONS_RESULTS_URL: `${server.url}/`,
         ACTIONS_RUNTIME_TOKEN: 'token',
@@ -61,7 +63,7 @@ async function setUp(t) {
     const code = await new Promise(resolve => child.on('close', resolve));
     clearTimeout(timer);
     const parse = file => Object.fromEntries([...fs.readFileSync(file, 'utf8').matchAll(/^(.*)<<(.*)\r?\n([^]*?)\r?\n\2$/gm)].map(it => [it[1], it[3]]));
-    return { code, log, outputs: parse(files.OUTPUT), state: parse(files.STATE) };
+    return { code, log, outputs: parse(files.OUTPUT), state: parse(files.STATE), env: parse(files.ENV) };
   }
   return { server, directory, workspace, home, run };
 }
@@ -366,3 +368,155 @@ for (const [saver, restorer] of [['official', 'ours'], ['ours', 'official']]) {
     clear(modules);
   });
 }
+
+function davRequest(baseUrl, method, reqPath, { headers = {}, body = null } = {}) {
+  return new Promise((resolve, reject) => {
+    const target = new URL(reqPath, baseUrl);
+    const req = http.request(target, { method, headers }, res => {
+      const chunks = [];
+      res.on('data', chunk => chunks.push(chunk));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+      res.on('error', reject);
+    });
+    req.on('error', reject);
+    if (body !== null) req.end(body);
+    else req.end();
+  });
+}
+
+test('sccache WebDAV server bundles many small objects into one cache archive', async t => {
+  const { server, run } = await setUp(t);
+  const start1 = await run('sccache-start.js', {}, { env: { GITHUB_JOB: 'build', GITHUB_RUN_ID: '101' } });
+  assert.equal(start1.code, 0, start1.log);
+  assert.ok(start1.outputs.url, start1.log);
+  assert.ok(start1.outputs.port, start1.log);
+  assert.equal(start1.env.SCCACHE_WEBDAV_ENDPOINT, start1.outputs.url);
+  assert.equal(start1.env.SCCACHE_WEBDAV_DISABLE_CREATE_DIR, 'true');
+
+  const base = start1.outputs.url;
+  const sessionDir1 = start1.state.SCCACHE_DIR;
+  assert.ok(fs.existsSync(sessionDir1));
+
+  // WebDAV protocol checks: OPTIONS, MKCOL, PROPFIND, PUT, HEAD, GET, Range, DELETE, unauthorized shutdown.
+  const opts = await davRequest(base, 'OPTIONS', '/');
+  assert.equal(opts.status, 200);
+  assert.equal(opts.headers.dav, '1');
+
+  assert.equal((await davRequest(base, 'MKCOL', '/a/b/')).status, 201);
+  assert.equal((await davRequest(base, 'GET', '/a/b/missing')).status, 404);
+  assert.equal((await davRequest(base, 'PROPFIND', '/a/b/missing', { headers: { Depth: '0' } })).status, 404);
+  assert.equal((await davRequest(base, 'POST', '/_gh_cache/shutdown')).status, 403);
+
+  // Write 500 small objects and one multi-MB object.
+  const expected = new Map();
+  for (let i = 0; i < 500; i++) {
+    const key = `/${(i % 16).toString(16)}/${((i >> 4) % 16).toString(16)}/obj-${i}`;
+    const payload = Buffer.from(`compiled-object-${i}-` + 'x'.repeat(i % 128));
+    expected.set(key, payload);
+    const put = await davRequest(base, 'PUT', key, { body: payload });
+    assert.equal(put.status, 201);
+  }
+  const big = randomBytes(5 << 20);
+  expected.set('/ff/00/big.rlib', big);
+  assert.equal((await davRequest(base, 'PUT', '/ff/00/big.rlib', { body: big })).status, 201);
+
+  // Temp entry that we delete before stop.
+  assert.equal((await davRequest(base, 'PUT', '/tmp/delete-me', { body: Buffer.from('bye') })).status, 201);
+  assert.equal((await davRequest(base, 'DELETE', '/tmp/delete-me')).status, 204);
+  assert.equal((await davRequest(base, 'GET', '/tmp/delete-me')).status, 404);
+
+  // Check HEAD, Range GET, and PROPFIND.
+  const sampleKey = '/0/0/obj-0';
+  const head = await davRequest(base, 'HEAD', sampleKey);
+  assert.equal(head.status, 200);
+  assert.equal(Number(head.headers['content-length']), expected.get(sampleKey).length);
+
+  const partial = await davRequest(base, 'GET', sampleKey, { headers: { Range: 'bytes=0-7' } });
+  assert.equal(partial.status, 206);
+  assert.ok(partial.body.equals(expected.get(sampleKey).subarray(0, 8)));
+
+  const propDir = await davRequest(base, 'PROPFIND', '/0/0/', { headers: { Depth: '1' } });
+  assert.equal(propDir.status, 207);
+  assert.match(propDir.body.toString('utf8'), /<D:collection\/>/);
+  assert.match(propDir.body.toString('utf8'), /\/0\/0\/obj-0/);
+
+  // Stop saves everything into a SINGLE GitHub Cache archive and removes the temp directory.
+  const stop1 = await run('sccache-stop.js', {}, { state: start1.state });
+  assert.equal(stop1.code, 0, stop1.log);
+  assert.match(stop1.log, /Cache saved with key:/);
+  assert.match(stop1.log, /sccache WebDAV stats:/);
+  assert.equal(server.entries.length, 1);
+  assert.ok(!fs.existsSync(sessionDir1));
+  await assert.rejects(() => davRequest(base, 'GET', '/_gh_cache/health'));
+
+  // Second run restores all 501 objects from the single archive.
+  const start2 = await run('sccache-start.js', {}, { env: { GITHUB_JOB: 'build', GITHUB_RUN_ID: '102' } });
+  assert.equal(start2.code, 0, start2.log);
+  assert.match(start2.log, /Cache restored from key:.*501 objects/);
+  assert.equal(start2.outputs['cache-hit'], 'false'); // prefix restore-key hit with fresh unique save key
+
+  for (const key of ['/0/0/obj-0', '/f/1/obj-31', '/ff/00/big.rlib']) {
+    const res = await davRequest(start2.outputs.url, 'GET', key);
+    assert.equal(res.status, 200, key);
+    assert.ok(res.body.equals(expected.get(key)), key);
+  }
+  assert.equal((await davRequest(start2.outputs.url, 'GET', '/tmp/delete-me')).status, 404);
+
+  // Stop with no writes skips saving a duplicate cache.
+  const stop2 = await run('sccache-stop.js', {}, { state: start2.state });
+  assert.equal(stop2.code, 0, stop2.log);
+  assert.match(stop2.log, /No new cache entries were written, skipping save/);
+  assert.equal(server.entries.length, 1);
+});
+
+test('sccache WebDAV respects max-size eviction, read-only, and fail-on-cache-miss', async t => {
+  const { server, run } = await setUp(t);
+
+  // fail-on-cache-miss fails before starting any daemon.
+  const missFail = await run('sccache-start.js', { 'fail-on-cache-miss': 'true' });
+  assert.equal(missFail.code, 1);
+  assert.match(missFail.log, /::error::Failed to restore cache entry/);
+  assert.deepEqual(missFail.state, {});
+
+  // max-size evicts oldest objects on save.
+  const start1 = await run('sccache-start.js', { 'key-prefix': 'evict', 'max-size': '1000' });
+  assert.equal(start1.code, 0, start1.log);
+  await davRequest(start1.outputs.url, 'PUT', '/k/1', { body: Buffer.alloc(400, 1) });
+  await davRequest(start1.outputs.url, 'PUT', '/k/2', { body: Buffer.alloc(400, 2) });
+  await davRequest(start1.outputs.url, 'PUT', '/k/3', { body: Buffer.alloc(400, 3) });
+  const stop1 = await run('sccache-stop.js', {}, { state: start1.state });
+  assert.equal(stop1.code, 0, stop1.log);
+  assert.match(stop1.log, /Evicted 1 oldest cache entries/);
+  assert.equal(server.entries.length, 1);
+
+  // read-only mode exports SCCACHE_WEBDAV_RW_MODE=READ_ONLY, rejects PUT, and does not save.
+  const startRo = await run('sccache-start.js', { 'key-prefix': 'evict', 'read-only': 'true' });
+  assert.equal(startRo.code, 0, startRo.log);
+  assert.equal(startRo.env.SCCACHE_WEBDAV_RW_MODE, 'READ_ONLY');
+  assert.match(startRo.log, /2 objects/);
+  assert.equal((await davRequest(startRo.outputs.url, 'PUT', '/k/4', { body: Buffer.from('nope') })).status, 403);
+  const stopRo = await run('sccache-stop.js', {}, { state: startRo.state });
+  assert.equal(stopRo.code, 0, stopRo.log);
+  assert.equal(server.entries.length, 1);
+
+  // Without cache service v2, server still starts ephemerally so builds do not fail.
+  const ephemeral = await run('sccache-start.js', {}, { env: { ACTIONS_CACHE_SERVICE_V2: '' } });
+  assert.equal(ephemeral.code, 0, ephemeral.log);
+  assert.equal(ephemeral.outputs['cache-hit'], 'false');
+  assert.equal((await davRequest(ephemeral.outputs.url, 'PUT', '/ephemeral', { body: Buffer.from('ok') })).status, 201);
+  assert.equal((await davRequest(ephemeral.outputs.url, 'GET', '/ephemeral')).body.toString('utf8'), 'ok');
+  const stopEph = await run('sccache-stop.js', {}, { state: ephemeral.state, env: { ACTIONS_CACHE_SERVICE_V2: '' } });
+  assert.equal(stopEph.code, 0, stopEph.log);
+  assert.equal(server.entries.length, 1);
+
+  // Corrupted archive is treated as a miss and still starts an empty working WebDAV server.
+  const [[blobName]] = server.blobs;
+  server.blobs.set(blobName, randomBytes(1024));
+  const broken = await run('sccache-start.js', { 'key-prefix': 'evict' });
+  assert.equal(broken.code, 0, broken.log);
+  assert.match(broken.log, /::warning::Failed to restore:/);
+  assert.equal((await davRequest(broken.outputs.url, 'GET', '/k/1')).status, 404);
+  const stopBroken = await run('sccache-stop.js', {}, { state: broken.state });
+  assert.equal(stopBroken.code, 0, stopBroken.log);
+});
+
