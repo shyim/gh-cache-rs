@@ -159,8 +159,14 @@ fn entry_from_metadata(path: PathBuf, name: Vec<u8>, metadata: &Metadata) -> Res
 }
 
 struct DirTask {
-    order: usize,
+    id: usize,
     entry: Entry,
+}
+
+struct DirChunk {
+    id: usize,
+    entries: Vec<Entry>,
+    children: Vec<usize>,
 }
 
 struct WalkState {
@@ -379,10 +385,11 @@ fn open_cpath(
 struct DirCache;
 
 impl Contents {
-    /// Walks `roots` in parallel while preserving parent-before-child ordering and resolving hardlinks.
+    /// Walks `roots` in parallel and flattens in DFS preorder so GNU tar preserves directory mtimes.
     pub fn collect(roots: &[PathBuf], base: &Path, cancel: &AtomicBool) -> Result<Self> {
-        let next_order = AtomicUsize::new(0);
-        let mut initial_chunks: Vec<(usize, Vec<Entry>)> = Vec::new();
+        let next_id = AtomicUsize::new(0);
+        let mut root_ids: Vec<usize> = Vec::with_capacity(roots.len());
+        let mut initial_chunks: Vec<DirChunk> = Vec::new();
         let mut initial_tasks: Vec<DirTask> = Vec::new();
 
         for root in roots {
@@ -395,11 +402,16 @@ impl Contents {
             let Some(entry) = entry_from_metadata(root.clone(), name, &metadata)? else {
                 continue;
             };
-            let order = next_order.fetch_add(1, Ordering::Relaxed);
+            let id = next_id.fetch_add(1, Ordering::Relaxed);
+            root_ids.push(id);
             if matches!(entry.kind, Kind::Directory) {
-                initial_tasks.push(DirTask { order, entry });
+                initial_tasks.push(DirTask { id, entry });
             } else {
-                initial_chunks.push((order, vec![entry]));
+                initial_chunks.push(DirChunk {
+                    id,
+                    entries: vec![entry],
+                    children: Vec::new(),
+                });
             }
         }
 
@@ -412,11 +424,11 @@ impl Contents {
             });
             let condvar = Condvar::new();
             let workers = cpus().clamp(2, 8);
-            let collected: Vec<Vec<(usize, Vec<Entry>)>> = std::thread::scope(|scope| {
+            let collected: Vec<Vec<DirChunk>> = std::thread::scope(|scope| {
                 let mut handles = Vec::with_capacity(workers);
                 for _ in 0..workers {
                     handles.push(scope.spawn(|| {
-                        let mut local_chunks: Vec<(usize, Vec<Entry>)> = Vec::new();
+                        let mut local_chunks: Vec<DirChunk> = Vec::new();
                         let mut sub_tasks: Vec<DirTask> = Vec::new();
                         loop {
                             let task = {
@@ -438,7 +450,7 @@ impl Contents {
                             };
 
                             sub_tasks.clear();
-                            let result = scan_dir(task, &next_order, &mut sub_tasks);
+                            let result = scan_dir(task, &next_id, &mut sub_tasks);
 
                             let mut guard = state.lock().unwrap_or_else(|it| it.into_inner());
                             guard.in_flight -= 1;
@@ -484,11 +496,23 @@ impl Contents {
             }
         }
 
-        chunks.sort_unstable_by_key(|(order, _)| *order);
-        let total: usize = chunks.iter().map(|(_, entries)| entries.len()).sum();
+        let node_count = next_id.load(Ordering::Relaxed);
+        let mut by_id: Vec<Option<DirChunk>> = (0..node_count).map(|_| None).collect();
+        let mut total = 0usize;
+        for chunk in chunks {
+            let id = chunk.id;
+            total += chunk.entries.len();
+            by_id[id] = Some(chunk);
+        }
         let mut entries = Vec::with_capacity(total);
-        for (_, mut part) in chunks {
-            entries.append(&mut part);
+        let mut stack: Vec<usize> = root_ids.into_iter().rev().collect();
+        while let Some(id) = stack.pop() {
+            if let Some(mut chunk) = by_id[id].take() {
+                entries.append(&mut chunk.entries);
+                for child_id in chunk.children.into_iter().rev() {
+                    stack.push(child_id);
+                }
+            }
         }
 
         #[cfg(unix)]
@@ -675,16 +699,17 @@ impl Contents {
 
 fn scan_dir(
     task: DirTask,
-    next_order: &AtomicUsize,
+    next_id: &AtomicUsize,
     sub_tasks: &mut Vec<DirTask>,
-) -> Result<(usize, Vec<Entry>)> {
-    let order = task.order;
+) -> Result<DirChunk> {
+    let id = task.id;
     let dir_path = task.entry.path.clone();
     let dir_name = task.entry.name.clone();
     let mut entries = vec![task.entry];
+    let mut children = Vec::new();
 
-    let children = fs::read_dir(&dir_path).with_context(|| dir_path.display().to_string())?;
-    for child in children {
+    let dir_entries = fs::read_dir(&dir_path).with_context(|| dir_path.display().to_string())?;
+    for child in dir_entries {
         let child = child.with_context(|| dir_path.display().to_string())?;
         let path = child.path();
         // Of the link itself, if it is one.
@@ -696,16 +721,18 @@ fn scan_dir(
             continue;
         };
         if matches!(entry.kind, Kind::Directory) {
-            let sub_order = next_order.fetch_add(1, Ordering::Relaxed);
-            sub_tasks.push(DirTask {
-                order: sub_order,
-                entry,
-            });
+            let sub_id = next_id.fetch_add(1, Ordering::Relaxed);
+            children.push(sub_id);
+            sub_tasks.push(DirTask { id: sub_id, entry });
         } else {
             entries.push(entry);
         }
     }
-    Ok((order, entries))
+    Ok(DirChunk {
+        id,
+        entries,
+        children,
+    })
 }
 
 #[cfg(unix)]
@@ -1018,5 +1045,41 @@ mod tests {
         assert_eq!(relative("/w/r", "/w/r"), ".");
         assert_eq!(relative("/w", "/w/r"), "..");
         assert_eq!(relative("/opt", "/w/r"), "../../opt");
+    }
+
+    #[test]
+    fn collects_in_dfs_preorder() {
+        let dir = tempfile::tempdir().unwrap();
+        for pkg in ["pkg-a", "pkg-b", "pkg-c"] {
+            let leaf = dir.path().join("root").join(pkg).join("sub/deep");
+            fs::create_dir_all(&leaf).unwrap();
+            fs::write(leaf.join("file.txt"), "ok").unwrap();
+        }
+        let cancel = AtomicBool::new(false);
+        let contents = Contents::collect(&[dir.path().join("root")], dir.path(), &cancel).unwrap();
+        let names: Vec<String> = contents
+            .entries
+            .iter()
+            .map(|e| String::from_utf8_lossy(&e.name).into_owned())
+            .collect();
+        // Every subtree must appear contiguously before any sibling directory starts.
+        let mut closed = std::collections::HashSet::new();
+        let mut active: Vec<String> = Vec::new();
+        for name in names {
+            while let Some(top) = active.last() {
+                if name.starts_with(&format!("{top}/")) {
+                    break;
+                }
+                closed.insert(active.pop().unwrap());
+            }
+            for ancestor in Path::new(&name).ancestors().skip(1) {
+                let s = ancestor.to_string_lossy();
+                assert!(
+                    !closed.contains(s.as_ref()),
+                    "{name} appeared after {s} was closed"
+                );
+            }
+            active.push(name);
+        }
     }
 }
