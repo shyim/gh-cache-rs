@@ -5,10 +5,12 @@ mod webdav;
 
 use std::collections::HashMap;
 use std::env;
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{BufWriter, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
+#[cfg(not(windows))]
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -255,7 +257,263 @@ impl CleanupGuard {
 impl Drop for CleanupGuard {
     fn drop(&mut self) {
         if let Some(dir) = self.0.take() {
-            let _ = fs::remove_dir_all(dir);
+            // On Windows, the background server may take a few milliseconds after answering
+            // shutdown to exit and release its handle to `cache.dat`.
+            for _ in 0..100 {
+                if fs::remove_dir_all(&dir).is_ok() || !dir.exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+struct DetachedChild(std::process::Child);
+
+#[cfg(not(windows))]
+impl DetachedChild {
+    fn spawn(exe: &Path, args: &[OsString], log_path: &Path) -> Result<Self> {
+        let log_file = File::create(log_path).with_context(|| log_path.display().to_string())?;
+        let mut cmd = Command::new(exe);
+        cmd.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(log_file));
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // SAFETY: `setsid` is async-signal-safe and detaches the server from the step's process group.
+            unsafe {
+                cmd.pre_exec(|| {
+                    let _ = libc::setsid();
+                    Ok(())
+                });
+            }
+        }
+        let child = cmd.spawn().context("failed to spawn WebDAV server")?;
+        Ok(Self(child))
+    }
+
+    fn try_wait(&mut self) -> Result<Option<String>> {
+        Ok(self.0.try_wait()?.map(|status| status.to_string()))
+    }
+
+    fn kill(&mut self) {
+        let _ = self.0.kill();
+    }
+}
+
+/// Appends one argument encoded for Windows `CommandLineToArgvW`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn append_windows_arg(cmd: &mut Vec<u16>, arg: &[u16]) {
+    let needs_quotes = arg.is_empty()
+        || arg
+            .iter()
+            .any(|&c| c == u16::from(b' ') || c == u16::from(b'\t') || c == u16::from(b'"'));
+    if !needs_quotes {
+        cmd.extend_from_slice(arg);
+        return;
+    }
+    cmd.push(u16::from(b'"'));
+    let mut backslashes = 0usize;
+    for &c in arg {
+        if c == u16::from(b'\\') {
+            backslashes += 1;
+        } else if c == u16::from(b'"') {
+            for _ in 0..=backslashes * 2 {
+                cmd.push(u16::from(b'\\'));
+            }
+            cmd.push(u16::from(b'"'));
+            backslashes = 0;
+        } else {
+            for _ in 0..backslashes {
+                cmd.push(u16::from(b'\\'));
+            }
+            backslashes = 0;
+            cmd.push(c);
+        }
+    }
+    for _ in 0..backslashes * 2 {
+        cmd.push(u16::from(b'\\'));
+    }
+    cmd.push(u16::from(b'"'));
+}
+
+#[cfg(windows)]
+struct DetachedChild(*mut std::ffi::c_void);
+
+#[cfg(windows)]
+impl DetachedChild {
+    /// Spawns `exe` with `bInheritHandles = FALSE` so parent stdout/stderr pipes from
+    /// Node.js and the GitHub Actions runner are never held open by the background server.
+    fn spawn(exe: &Path, args: &[OsString], _log_path: &Path) -> Result<Self> {
+        use std::ffi::c_void;
+        use std::os::windows::ffi::OsStrExt;
+        use std::ptr;
+
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+
+        #[repr(C)]
+        struct StartupInfoW {
+            cb: u32,
+            lp_reserved: *mut u16,
+            lp_desktop: *mut u16,
+            lp_title: *mut u16,
+            dw_x: u32,
+            dw_y: u32,
+            dw_x_size: u32,
+            dw_y_size: u32,
+            dw_x_count_chars: u32,
+            dw_y_count_chars: u32,
+            dw_fill_attribute: u32,
+            dw_flags: u32,
+            w_show_window: u16,
+            cb_reserved2: u16,
+            lp_reserved2: *mut u8,
+            h_std_input: *mut c_void,
+            h_std_output: *mut c_void,
+            h_std_error: *mut c_void,
+        }
+
+        #[repr(C)]
+        struct ProcessInformation {
+            h_process: *mut c_void,
+            h_thread: *mut c_void,
+            dw_process_id: u32,
+            dw_thread_id: u32,
+        }
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn CreateProcessW(
+                lp_application_name: *const u16,
+                lp_command_line: *mut u16,
+                lp_process_attributes: *const c_void,
+                lp_thread_attributes: *const c_void,
+                b_inherit_handles: i32,
+                dw_creation_flags: u32,
+                lp_environment: *const c_void,
+                lp_current_directory: *const u16,
+                lp_startup_info: *const StartupInfoW,
+                lp_process_information: *mut ProcessInformation,
+            ) -> i32;
+            fn CloseHandle(h_object: *mut c_void) -> i32;
+        }
+
+        let exe_wide: Vec<u16> = exe.as_os_str().encode_wide().collect();
+        let mut app_name = exe_wide.clone();
+        app_name.push(0);
+
+        let mut cmd_line = Vec::new();
+        append_windows_arg(&mut cmd_line, &exe_wide);
+        for arg in args {
+            cmd_line.push(u16::from(b' '));
+            let arg_wide: Vec<u16> = arg.encode_wide().collect();
+            append_windows_arg(&mut cmd_line, &arg_wide);
+        }
+        cmd_line.push(0);
+
+        let startup = StartupInfoW {
+            cb: size_of::<StartupInfoW>() as u32,
+            lp_reserved: ptr::null_mut(),
+            lp_desktop: ptr::null_mut(),
+            lp_title: ptr::null_mut(),
+            dw_x: 0,
+            dw_y: 0,
+            dw_x_size: 0,
+            dw_y_size: 0,
+            dw_x_count_chars: 0,
+            dw_y_count_chars: 0,
+            dw_fill_attribute: 0,
+            dw_flags: 0,
+            w_show_window: 0,
+            cb_reserved2: 0,
+            lp_reserved2: ptr::null_mut(),
+            h_std_input: ptr::null_mut(),
+            h_std_output: ptr::null_mut(),
+            h_std_error: ptr::null_mut(),
+        };
+        let mut proc_info = ProcessInformation {
+            h_process: ptr::null_mut(),
+            h_thread: ptr::null_mut(),
+            dw_process_id: 0,
+            dw_thread_id: 0,
+        };
+
+        // SAFETY: All pointers reference valid buffers for the duration of `CreateProcessW`.
+        let ok = unsafe {
+            CreateProcessW(
+                app_name.as_ptr(),
+                cmd_line.as_mut_ptr(),
+                ptr::null(),
+                ptr::null(),
+                0, // bInheritHandles = FALSE
+                CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS,
+                ptr::null(),
+                ptr::null(),
+                &startup,
+                &mut proc_info,
+            )
+        };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error()).context("failed to spawn WebDAV server");
+        }
+        // SAFETY: `h_thread` is a valid handle returned by `CreateProcessW`.
+        unsafe {
+            CloseHandle(proc_info.h_thread);
+        }
+        Ok(Self(proc_info.h_process))
+    }
+
+    fn try_wait(&mut self) -> Result<Option<String>> {
+        use std::ffi::c_void;
+        const STILL_ACTIVE: u32 = 259;
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetExitCodeProcess(h_process: *mut c_void, lp_exit_code: *mut u32) -> i32;
+        }
+
+        let mut code: u32 = 0;
+        // SAFETY: `self.0` is a valid process handle owned by `Self`.
+        let ok = unsafe { GetExitCodeProcess(self.0, &mut code) };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error()).context("GetExitCodeProcess failed");
+        }
+        if code == STILL_ACTIVE {
+            Ok(None)
+        } else {
+            Ok(Some(format!("exit code {code}")))
+        }
+    }
+
+    fn kill(&mut self) {
+        use std::ffi::c_void;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn TerminateProcess(h_process: *mut c_void, u_exit_code: u32) -> i32;
+        }
+        // SAFETY: `self.0` is a valid process handle owned by `Self`.
+        unsafe {
+            TerminateProcess(self.0, 1);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for DetachedChild {
+    fn drop(&mut self) {
+        use std::ffi::c_void;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn CloseHandle(h_object: *mut c_void) -> i32;
+        }
+        // SAFETY: `self.0` is a valid handle owned exclusively by `Self`.
+        unsafe {
+            CloseHandle(self.0);
         }
     }
 }
@@ -323,44 +581,22 @@ pub fn start() -> Result<()> {
     write_secret_file(&session_dir.join("token"), &token)?;
 
     let log_path = session_dir.join("server.log");
-    let log_file = File::create(&log_path).with_context(|| log_path.display().to_string())?;
     let exe = env::current_exe().context("cannot locate gh-cache executable")?;
 
-    let mut cmd = Command::new(exe);
-    cmd.arg("sccache-serve")
-        .arg("--dir")
-        .arg(&session_dir)
-        .arg("--host")
-        .arg(&host)
-        .arg("--port")
-        .arg(port.to_string());
+    let mut args: Vec<OsString> = vec![
+        OsString::from("sccache-serve"),
+        OsString::from("--dir"),
+        session_dir.as_os_str().to_os_string(),
+        OsString::from("--host"),
+        OsString::from(&host),
+        OsString::from("--port"),
+        OsString::from(port.to_string()),
+    ];
     if effective_read_only {
-        cmd.arg("--read-only");
-    }
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::from(log_file));
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // SAFETY: `setsid` is async-signal-safe and detaches the server from the step's process group.
-        unsafe {
-            cmd.pre_exec(|| {
-                let _ = libc::setsid();
-                Ok(())
-            });
-        }
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS);
+        args.push(OsString::from("--read-only"));
     }
 
-    let mut child = cmd.spawn().context("failed to spawn WebDAV server")?;
+    let mut child = DetachedChild::spawn(&exe, &args, &log_path)?;
     let ready_path = session_dir.join("ready");
     let bound_port = wait_for_ready(&mut child, &ready_path, &log_path)?;
 
@@ -404,11 +640,7 @@ pub fn start() -> Result<()> {
     Ok(())
 }
 
-fn wait_for_ready(
-    child: &mut std::process::Child,
-    ready_path: &Path,
-    log_path: &Path,
-) -> Result<u16> {
+fn wait_for_ready(child: &mut DetachedChild, ready_path: &Path, log_path: &Path) -> Result<u16> {
     let deadline = Instant::now() + READY_TIMEOUT;
     loop {
         if let Ok(text) = fs::read_to_string(ready_path) {
@@ -431,7 +663,7 @@ fn wait_for_ready(
             );
         }
         if Instant::now() >= deadline {
-            let _ = child.kill();
+            child.kill();
             let log = fs::read_to_string(log_path).unwrap_or_default();
             bail!(
                 "Timed out waiting for WebDAV server to start{}",
@@ -483,12 +715,20 @@ pub fn serve_cli(args: &[String]) -> Result<()> {
     }
 
     let dir = dir.context("--dir is required")?;
+    let result = run_server(&dir, &host, port, read_only);
+    if let Err(ref err) = result {
+        let _ = fs::write(dir.join("server.log"), format!("{err:#}\n"));
+    }
+    result
+}
+
+fn run_server(dir: &Path, host: &str, port: u16, read_only: bool) -> Result<()> {
     let token = fs::read_to_string(dir.join("token"))
         .context("cannot read control token")?
         .trim()
         .to_owned();
-    let store = Arc::new(Store::open(&dir)?);
-    let listener = bind_socket(&host, port)?;
+    let store = Arc::new(Store::open(dir)?);
+    let listener = bind_socket(host, port)?;
     let bound_port = listener.local_addr()?.port();
 
     let ready_tmp = dir.join("ready.tmp");
@@ -1167,6 +1407,24 @@ mod tests {
         );
         assert!(parse_size("abc").is_err());
         assert!(parse_size("10Z").is_err());
+    }
+
+    #[test]
+    fn quotes_windows_command_line_args() {
+        let quote = |s: &str| {
+            let mut out = Vec::new();
+            let wide: Vec<u16> = s.encode_utf16().collect();
+            append_windows_arg(&mut out, &wide);
+            String::from_utf16(&out).unwrap()
+        };
+        assert_eq!(quote("plain"), "plain");
+        assert_eq!(quote(""), "\"\"");
+        assert_eq!(
+            quote("C:\\Program Files\\gh-cache.exe"),
+            "\"C:\\Program Files\\gh-cache.exe\""
+        );
+        assert_eq!(quote("C:\\my dir\\"), "\"C:\\my dir\\\\\"");
+        assert_eq!(quote("a\"b\\\""), "\"a\\\"b\\\\\\\"\"");
     }
 
     #[test]

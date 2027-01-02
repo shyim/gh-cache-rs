@@ -75,6 +75,7 @@ pub fn serve(
             let _ = handle_connection(stream, &state);
         });
     }
+    drop(listener);
 
     // Give the shutdown response thread a brief moment to finish writing & flushing.
     let deadline = Instant::now() + SHUTDOWN_DRAIN_TIMEOUT;
