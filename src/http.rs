@@ -1,10 +1,14 @@
 //! The HTTP client, and when to try again.
 
-use std::sync::{Arc, OnceLock};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
+use ureq::config::Config;
 use ureq::tls::{Certificate, PemItem, RootCerts, TlsConfig, parse_pem};
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 use ureq::{Agent, Body, http};
 
 use crate::actions;
@@ -13,6 +17,54 @@ pub const USER_AGENT: &str = concat!("gh-cache-rs/", env!("CARGO_PKG_VERSION"));
 pub const ATTEMPTS: u32 = 5;
 /// Every connection that is in use at a time should survive.
 const IDLE_CONNECTIONS: usize = 64;
+
+/// Resolves each host once so parallel download and upload connections do not repeat DNS lookups.
+#[derive(Debug, Default)]
+struct CachingResolver {
+    inner: DefaultResolver,
+    cache: RwLock<HashMap<String, ResolvedSocketAddrs>>,
+    resolving: Mutex<()>,
+}
+
+impl Resolver for CachingResolver {
+    fn resolve(
+        &self,
+        uri: &http::Uri,
+        config: &Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let key = uri
+            .scheme()
+            .zip(uri.authority())
+            .and_then(|(scheme, authority)| DefaultResolver::host_and_port(scheme, authority));
+        let Some(key) = key else {
+            return self.inner.resolve(uri, config, timeout);
+        };
+        if let Some(addrs) = self
+            .cache
+            .read()
+            .unwrap_or_else(|it| it.into_inner())
+            .get(&key)
+        {
+            return Ok(addrs.clone());
+        }
+        let _guard = self.resolving.lock().unwrap_or_else(|it| it.into_inner());
+        if let Some(addrs) = self
+            .cache
+            .read()
+            .unwrap_or_else(|it| it.into_inner())
+            .get(&key)
+        {
+            return Ok(addrs.clone());
+        }
+        let addrs = self.inner.resolve(uri, config, timeout)?;
+        self.cache
+            .write()
+            .unwrap_or_else(|it| it.into_inner())
+            .insert(key, addrs.clone());
+        Ok(addrs)
+    }
+}
 
 pub fn agent() -> &'static Agent {
     static AGENT: OnceLock<Agent> = OnceLock::new();
@@ -24,7 +76,7 @@ pub fn agent() -> &'static Agent {
             .unversioned_rustls_crypto_provider(provider)
             .root_certs(root_certs())
             .build();
-        Agent::config_builder()
+        let config = Agent::config_builder()
             .tls_config(tls)
             .user_agent(USER_AGENT)
             .http_status_as_error(false)
@@ -35,8 +87,12 @@ pub fn agent() -> &'static Agent {
             // A connection that stalls is given up, however long the whole transfer takes.
             .timeout_per_read(Some(Duration::from_secs(15)))
             .timeout_per_write(Some(Duration::from_secs(30)))
-            .build()
-            .into()
+            .build();
+        Agent::with_parts(
+            config,
+            DefaultConnector::default(),
+            CachingResolver::default(),
+        )
     })
 }
 
