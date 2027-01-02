@@ -1,0 +1,53 @@
+name: 'gh-cache-rs sccache'
+description: 'Start a local WebDAV cache server for sccache backed by GitHub Actions Cache'
+author: 'shyim'
+inputs:
+  key:
+    description: 'An explicit cache key for restoring and saving. When omitted, a unique key is generated from key-prefix, runner OS/arch, job, and run ID.'
+    required: false
+  restore-keys:
+    description: 'An ordered multiline string listing prefix-matched keys for restoring a stale cache. Defaults to prefixes derived from key-prefix when key is omitted.'
+    required: false
+  key-prefix:
+    description: 'Prefix used to generate cache and restore keys when key is not set'
+    required: false
+    default: 'sccache'
+  max-size:
+    description: 'Maximum uncompressed cache size to keep when saving (e.g. 512M, 2G, or 0 for unlimited). Oldest-used entries are evicted first.'
+    required: false
+    default: '2G'
+  host:
+    description: 'Address for the WebDAV server to bind to (use 0.0.0.0 if containers need access)'
+    required: false
+    default: '127.0.0.1'
+  port:
+    description: 'Port for the WebDAV server to listen on (0 picks a free port)'
+    required: false
+    default: '0'
+  read-only:
+    description: 'Only serve restored entries and do not save changes in the post step'
+    required: false
+    default: 'false'
+  fail-on-cache-miss:
+    description: 'Fail the workflow if no cache entry is found when starting'
+    required: false
+    default: 'false'
+outputs:
+  url:
+    description: 'Base URL of the local WebDAV server'
+  port:
+    description: 'Port the local WebDAV server is listening on'
+  cache-hit:
+    description: 'A boolean value to indicate an exact match was found for the primary key'
+  cache-primary-key:
+    description: 'The resolved cache key for which cache match was attempted'
+  cache-matched-key:
+    description: 'Key of the cache that was restored, if any'
+runs:
+  using: 'node24'
+  main: '../dist/sccache-start.js'
+  post: '../dist/sccache-stop.js'
+  post-if: 'always()'
+branding:
+  icon: 'archive'
+  color: 'orange'

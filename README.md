@@ -39,6 +39,29 @@ Change one line:
 
 The caches you have keep working. Each action restores what the other has saved, so you can switch one workflow at a time, and back.
 
+### `sccache` WebDAV server
+
+`shyim/gh-cache-rs/sccache` starts a local WebDAV server for [`sccache`](https://github.com/mozilla/sccache) (or other WebDAV build caches) backed by a single GitHub Actions Cache archive:
+
+```yaml
+- uses: shyim/gh-cache-rs/sccache@v0
+```
+
+At startup, it restores the latest matching archive into a single local backing file, starts a background WebDAV server, and exports `SCCACHE_WEBDAV_ENDPOINT` (and `SCCACHE_WEBDAV_DISABLE_CREATE_DIR=true`) to `GITHUB_ENV`. During the job, all object reads and writes stay local — avoiding GitHub Cache API rate limits even with thousands of small compiler objects. In the post step, it stops the server, evicts oldest-used entries beyond `max-size` (default `2G`), and saves one updated zstd archive if anything new was written.
+
+| Input | Default | Description |
+|---|---|---|
+| `key-prefix` | `sccache` | Prefix used for auto-generated keys when `key` is omitted |
+| `key` | *(auto)* | Explicit cache key; defaults to `<key-prefix>-<os>-<arch>-<job>-<run_id>-<attempt>-<nonce>` |
+| `restore-keys` | *(auto)* | Prefix-matched restore keys; defaults to prefixes derived from `key-prefix` |
+| `max-size` | `2G` | Maximum uncompressed cache size on save (`512M`, `2G`, or `0` for unlimited) |
+| `host` | `127.0.0.1` | Bind address (`0.0.0.0` if containers need access) |
+| `port` | `0` | Listen port (`0` picks a free port) |
+| `read-only` | `false` | Export `SCCACHE_WEBDAV_RW_MODE=READ_ONLY`, reject writes, and skip saving |
+| `fail-on-cache-miss` | `false` | Fail the step if no cache entry is found |
+
+Outputs: `url`, `port`, `cache-hit`, `cache-primary-key`, `cache-matched-key`.
+
 ## ✨ Features
 
 - **No archive on the disk.** Downloading, decompressing and writing files happen at the same time.
