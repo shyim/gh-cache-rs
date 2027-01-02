@@ -14,7 +14,7 @@ bun_zstd_encoder = { path = "vendor/bun/encoder" }
 
 [package]
 name = "gh-cache"
-version = "0.2.0"
+version = "0.2.1"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
